@@ -1,6 +1,6 @@
-﻿# Energy Management System
+﻿# Energy Intelligence Platform
 
-A full-stack energy dashboard with hourly consumption charts, live device alerts, and customer support. Built by Mihai Turceniuc for Distributed Systems and restyled for the portfolio with an early-2000s interface.
+A full-stack energy dashboard with hourly consumption charts, live device alerts, and customer support. Restyled with an early-2000s interface.
 
 [Run locally](#run-locally) · [Try the demo flows](#try-the-demo-flows) · [Architecture](#architecture) · [Deployment](#deployment)
 
