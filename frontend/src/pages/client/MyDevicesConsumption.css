@@ -1,0 +1,9 @@
+﻿.consumption-card { min-width: 0; }
+.consumption-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; }
+.consumption-controls label { color: var(--muted); font-weight: 700; }
+.consumption-controls input { width: auto; }
+.consumption-chart { width: 100%; min-width: 0; height: clamp(270px, 42vw, 420px); }
+.daily-total { display: grid; gap: 3px; margin-bottom: 12px; }
+.daily-total span { color: var(--muted); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
+.daily-total strong { color: var(--amber); font-size: clamp(1.4rem, 4vw, 2rem); font-variant-numeric: tabular-nums; }
+.consumption-card [role="alert"] { color: #ffc5c8; }

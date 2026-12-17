@@ -1,0 +1,332 @@
+services:
+  #######################################
+  # Traefik (Reverse proxy & API Gateway)
+  reverse-proxy:
+    image: traefik:v3.6
+    container_name: traefik-gateway
+    command: 
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--providers.docker.network=energy-network"	# the network used by traefik to reach the containers
+    ports:
+      - "80:80"
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - energy-network
+
+  ######################################
+  # Databases
+  user-db:
+    image: mysql:8.0
+    container_name: user-db
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+      MYSQL_DATABASE: user_db
+    ports:
+      - "4001:3306"
+    volumes:
+      - user_db_data:/var/lib/mysql
+    networks:
+      - energy-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  device-db:
+    image: mysql:8.0
+    container_name: device-db
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+      MYSQL_DATABASE: device_db
+    ports:
+      - "4002:3306"
+    volumes:
+      - device_db_data:/var/lib/mysql
+    networks:
+      - energy-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  auth-db:
+    image: mysql:8.0
+    container_name: auth-db
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+      MYSQL_DATABASE: auth_db
+    ports:
+      - "4003:3306"
+    volumes:
+      - auth_db_data:/var/lib/mysql
+    networks:
+      - energy-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  monitoring-db:
+    image: mysql:8.0
+    container_name: monitoring-db
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+      MYSQL_DATABASE: monitoring_db
+    ports:
+      - "4004:3306"
+    volumes:
+      - monitoring_db_data:/var/lib/mysql
+    networks:
+      - energy-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ######################################
+  # RabbitMQ Message Broker
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"     # AMQP protocol (services connect here for cummunication through RabbitMQ)
+      - "15672:15672"   # RabbitMQ dashboard
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS}
+    networks:
+      - energy-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  ######################################
+  # React Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: frontend
+    depends_on:
+      - reverse-proxy
+      - auth-service
+      - user-service
+      - device-service
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.frontend.rule=PathPrefix(`/`)"   # route every request to / through traefik
+      - "traefik.http.routers.frontend.entrypoints=web"
+      - "traefik.http.routers.frontend.priority=1"             # lower priority => the requests to the backends have higher priority
+      - "traefik.http.services.frontend.loadbalancer.server.port=80"
+    networks:
+      - energy-network
+
+  ######################################
+  # Microservices
+  user-service:
+    build:
+      context: ./user-management
+      dockerfile: Dockerfile
+    container_name: user-service
+    environment:
+      PORT: 8081
+      DB_URL: jdbc:mysql://user-db:3306/user_db?createDatabaseIfNotExist=true
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      RABBITMQ_HOST: rabbitmq   # RabbitMQ env variables configuration 
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER}
+      RABBITMQ_PASS: ${RABBITMQ_PASS}
+    depends_on:
+      user-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.services.user-service.loadbalancer.server.port=8081"
+      # public router => swagger and api docs need no token
+      - "traefik.http.routers.user-swagger.rule=PathPrefix(`/api/users/swagger-ui`) || PathPrefix(`/api/users/api-docs`)"
+      - "traefik.http.routers.user-swagger.entrypoints=web"
+      - "traefik.http.routers.user-swagger.priority=100"
+      - "traefik.http.routers.user-swagger.service=user-service"
+      # protected router => every other request passes through forwardAuth
+      - "traefik.http.routers.user-service.rule=PathPrefix(`/api/users`)"
+      - "traefik.http.routers.user-service.entrypoints=web"
+      - "traefik.http.routers.user-service.priority=50"
+      - "traefik.http.routers.user-service.middlewares=jwt-auth"
+      - "traefik.http.routers.user-service.service=user-service"
+    networks:
+      - energy-network
+
+  device-service:
+    build:
+      context: ./device-management
+      dockerfile: Dockerfile
+    container_name: device-service
+    environment:
+      PORT: 8082
+      DB_URL: jdbc:mysql://device-db:3306/device_db?createDatabaseIfNotExist=true
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      RABBITMQ_HOST: rabbitmq   # RabbitMQ env variables configuration 
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER}
+      RABBITMQ_PASS: ${RABBITMQ_PASS}
+    depends_on:
+      device-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.services.device-service.loadbalancer.server.port=8082"
+      # public router => swagger and api docs need no token
+      - "traefik.http.routers.device-swagger.rule=PathPrefix(`/api/devices/swagger-ui`) || PathPrefix(`/api/devices/api-docs`)"
+      - "traefik.http.routers.device-swagger.entrypoints=web"
+      - "traefik.http.routers.device-swagger.priority=100"
+      - "traefik.http.routers.device-swagger.service=device-service"
+      # protected router => every other request passes through forwardAuth
+      - "traefik.http.routers.device-service.rule=PathPrefix(`/api/devices`)"
+      - "traefik.http.routers.device-service.entrypoints=web"
+      - "traefik.http.routers.device-service.priority=50"
+      - "traefik.http.routers.device-service.middlewares=jwt-auth"
+      - "traefik.http.routers.device-service.service=device-service"
+    networks:
+      - energy-network
+
+  auth-service:
+    build:
+      context: ./auth-management
+      dockerfile: Dockerfile
+    container_name: auth-service
+    environment:
+      PORT: 8083
+      DB_URL: jdbc:mysql://auth-db:3306/auth_db?createDatabaseIfNotExist=true
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRATION: ${JWT_EXPIRATION}
+      RABBITMQ_HOST: rabbitmq   # RabbitMQ env variables configuration 
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER}
+      RABBITMQ_PASS: ${RABBITMQ_PASS}
+    depends_on:
+      auth-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    labels:
+      - "traefik.enable=true"
+      # public router: login, register, validate and swagger require no token
+      - "traefik.http.routers.auth-service.rule=PathPrefix(`/api/auth`)"
+      - "traefik.http.routers.auth-service.entrypoints=web"
+      - "traefik.http.routers.auth-service.priority=100"
+      - "traefik.http.services.auth-service.loadbalancer.server.port=8083"
+      # forwardAuth middleware, defined once here and reused by user and device services
+      - "traefik.http.middlewares.jwt-auth.forwardauth.address=http://auth-service:8083/api/auth/validate"
+    networks:
+      - energy-network
+
+  monitoring-service:
+    build:
+      context: ./monitoring-management
+      dockerfile: Dockerfile
+    container_name: monitoring-service
+    environment:
+      PORT: 8084
+      DB_URL: jdbc:mysql://monitoring-db:3306/monitoring_db?createDatabaseIfNotExist=true
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      RABBITMQ_HOST: rabbitmq   # RabbitMQ env variables configuration 
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: ${RABBITMQ_USER}
+      RABBITMQ_PASS: ${RABBITMQ_PASS}
+      JWT_EXPIRATION: ${JWT_EXPIRATION}
+      JWT_SECRET: ${JWT_SECRET}
+      MONITORING_INGEST_QUEUE: "device-data"
+      MONITORING_DISPATCH_ENABLED: "false"
+    depends_on:
+      monitoring-db: 
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.monitoring-service.rule=PathPrefix(`/api/monitoring`)"
+      - "traefik.http.routers.monitoring-service.entrypoints=web"
+      - "traefik.http.routers.monitoring-service.priority=50"
+      - "traefik.http.routers.monitoring-service.middlewares=jwt-auth"
+      - "traefik.http.routers.monitoring-service.service=monitoring-service"
+      - "traefik.http.services.monitoring-service.loadbalancer.server.port=8084"
+    networks:
+      - energy-network
+
+  websocket-service:
+    build:
+      context: ./websocket-management
+    environment:
+      WEBSOCKET_PORT: "8085"  # the exposed port for the websocket
+      WEBSOCKET_ALLOWED_ORIGIN: "http://localhost"  # that s where the frontend lives
+      JWT_SECRET: ${JWT_SECRET}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER}
+      RABBITMQ_PASS: ${RABBITMQ_PASS}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      monitoring-service:
+        condition: service_started
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.websocket-service.rule=Path(`/websocket`)"  # STOMP endpoints to receive the connections
+      - "traefik.http.routers.websocket-service.entrypoints=web"          # at the /websocket path from the browser
+      - "traefik.http.routers.websocket-service.priority=50"
+      - "traefik.http.routers.websocket-service.service=websocket-service"
+      - "traefik.http.services.websocket-service.loadbalancer.server.port=8085"
+    networks:
+      - energy-network
+
+  customer-support-service:
+    build:
+      context: ./customer-support-management
+    environment:
+      CUSTOMER_SUPPORT_PORT: "8086"  # the exposed port for the customer support microservice
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER}
+      RABBITMQ_PASS: ${RABBITMQ_PASS}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - energy-network
+    
+######################################
+# Volumes and networks
+volumes:
+  user_db_data:
+  device_db_data:
+  auth_db_data:
+  traefik_logs:
+  monitoring_db_data:
+
+networks:
+  energy-network:
+    driver: bridge
